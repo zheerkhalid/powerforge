@@ -1,6 +1,6 @@
 [package]
 name = "powerforge"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Battery health, power plans, keep-awake and sleep/wake diagnostics for Windows, in plain language"
 authors = ["Zheer Khalid (https://zheer.dev)"]
