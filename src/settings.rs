@@ -26,6 +26,9 @@ pub struct Settings {
     pub hotkey: String,
     /// Keep-awake from the tray / hotkey also keeps the screen on.
     pub awake_display: bool,
+    /// Keep-awake ends when the battery falls to `awake_stop_pct`.
+    pub awake_stop_low: bool,
+    pub awake_stop_pct: u8,
     /// Minutes offered first on the Keep awake page.
     pub awake_minutes: u32,
     /// Keep-awake while activity: thresholds in KB/s and grace in minutes.
@@ -46,6 +49,8 @@ impl Default for Settings {
             tray_percent: true,
             hotkey: "Ctrl+Alt+K".into(),
             awake_display: true,
+            awake_stop_low: false,
+            awake_stop_pct: 15,
             awake_minutes: 60,
             activity_net_kbps: 200,
             activity_disk_kbps: 1000,
@@ -70,18 +75,18 @@ pub fn default_data_dir() -> PathBuf {
 
 impl Settings {
     pub fn load(dir: &Path) -> Settings {
-        std::fs::read(dir.join("settings.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        crate::store::load(dir, "settings.json")
+    }
+
+    /// For the start of the app: also puts a damaged file aside and returns
+    /// a message about it.
+    pub fn load_checked(dir: &Path) -> (Settings, Option<String>) {
+        crate::store::load_checked(dir, "settings.json", "The settings file")
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(dir)?;
-        let tmp = dir.join("settings.json.tmp");
         let text = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, dir.join("settings.json"))
+        crate::store::save(dir, "settings.json", &text)
     }
 }
 

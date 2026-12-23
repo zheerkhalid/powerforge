@@ -85,6 +85,9 @@ pub struct Inputs {
     /// Current network and disk throughput (only needed for WhileActivity).
     pub net_bps: Option<f64>,
     pub disk_bps: Option<f64>,
+    /// The charge at or below which keep-awake ends, when the user wants
+    /// that and the PC runs on battery: (charge, limit).
+    pub battery: Option<(f32, u8)>,
 }
 
 /// How long to wait for an app to show up before giving up.
@@ -143,6 +146,14 @@ impl Awake {
     /// request when its condition is over and releases the state.
     pub fn tick(&mut self, inputs: &Inputs, exec: &mut dyn Executor) -> AwakeStatus {
         let now = inputs.now;
+        if let (true, Some((charge, limit))) = (self.request.is_some(), inputs.battery) {
+            if charge.round() <= limit as f32 {
+                self.end(
+                    format!("The battery is at {charge:.0} %, so the PC may sleep again."),
+                    exec,
+                );
+            }
+        }
         if let Some(req) = self.request.clone() {
             match &req.mode {
                 AwakeMode::Indefinite => {}
@@ -172,7 +183,9 @@ impl Awake {
                     let disk = inputs.disk_bps.unwrap_or(0.0);
                     if inputs.net_bps.is_some() || inputs.disk_bps.is_some() {
                         self.last_bps = net + disk;
-                        if net >= *net_bps as f64 || disk >= *disk_bps as f64 {
+                        // 0 means "don't look at this one", not "always busy".
+                        let over = |now: f64, limit: u64| limit > 0 && now >= limit as f64;
+                        if over(net, *net_bps) || over(disk, *disk_bps) {
                             self.last_busy = now;
                         } else if now - self.last_busy >= *grace_secs as i64 {
                             self.end("Downloads and copies have finished.".into(), exec);
@@ -353,7 +366,7 @@ pub fn parse_until(text: &str, now: i64) -> Option<i64> {
 /// Total network and disk throughput, measured between calls.
 #[derive(Default)]
 pub struct ActivityMeter {
-    last: Option<(std::time::Instant, u64, u64)>,
+    last: Option<(std::time::Instant, Option<u64>, Option<u64>)>,
 }
 
 impl ActivityMeter {
@@ -370,16 +383,19 @@ impl ActivityMeter {
         let result = match self.last {
             Some((at, n0, d0)) => {
                 let secs = now.duration_since(at).as_secs_f64().max(0.001);
-                (
-                    net.map(|n| n.saturating_sub(n0) as f64 / secs),
-                    disk.map(|d| d.saturating_sub(d0) as f64 / secs),
-                )
+                (rate(n0, net, secs), rate(d0, disk, secs))
             }
             None => (None, None),
         };
-        self.last = Some((now, net.unwrap_or(0), disk.unwrap_or(0)));
+        self.last = Some((now, net, disk));
         result
     }
+}
+
+/// Bytes per second between two counter readings; `None` when either is
+/// missing (the whole counter would look like one huge burst).
+fn rate(before: Option<u64>, now: Option<u64>, secs: f64) -> Option<f64> {
+    Some(now?.saturating_sub(before?) as f64 / secs)
 }
 
 /// Bytes sent and received on all non-loopback interfaces that are up.
@@ -621,6 +637,62 @@ mod tests {
         let s = a.tick(&io(245, 0.0, 0.0), &mut ex);
         assert!(!s.active);
         assert_eq!(ex.0.last(), Some(&(false, false)));
+    }
+
+    #[test]
+    fn ends_at_the_battery_limit() {
+        let mut ex = Recorder::default();
+        let mut a = Awake::new();
+        let req = AwakeRequest {
+            mode: AwakeMode::Indefinite,
+            keep_display: true,
+        };
+        a.start(req.clone(), 0, &mut ex);
+        let at = |charge| Inputs {
+            now: 10,
+            battery: Some((charge, 15)),
+            ..Inputs::default()
+        };
+        assert!(a.tick(&at(15.6), &mut ex).active);
+        let s = a.tick(&at(15.4), &mut ex);
+        assert!(!s.active);
+        assert!(s.ended.unwrap().contains("15 %"));
+        assert_eq!(ex.0.last(), Some(&(false, false)));
+        // Plugged in or not wanted: no limit.
+        a.start(req, 20, &mut ex);
+        assert!(a.tick(&inputs(30), &mut ex).active);
+    }
+
+    #[test]
+    fn a_zero_threshold_is_not_always_busy() {
+        let mut ex = Recorder::default();
+        let mut a = Awake::new();
+        a.start(
+            AwakeRequest {
+                mode: AwakeMode::WhileActivity {
+                    net_bps: 1000,
+                    disk_bps: 0,
+                    grace_secs: 60,
+                },
+                keep_display: false,
+            },
+            0,
+            &mut ex,
+        );
+        let quiet = Inputs {
+            now: 61,
+            net_bps: Some(0.0),
+            disk_bps: Some(5.0),
+            ..Inputs::default()
+        };
+        assert!(!a.tick(&quiet, &mut ex).active);
+    }
+
+    #[test]
+    fn missing_counters_are_not_a_burst() {
+        assert_eq!(rate(Some(100), Some(300), 2.0), Some(100.0));
+        assert_eq!(rate(None, Some(5_000_000_000), 5.0), None);
+        assert_eq!(rate(Some(5), None, 5.0), None);
     }
 
     #[test]

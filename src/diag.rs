@@ -325,12 +325,35 @@ pub struct WakeTimer {
     pub plain: String,
 }
 
-/// "03:12:45 on 25/11/2026" (local time) -> Unix time. Day/month order is
-/// guessed when one part is above 12, otherwise day first.
-fn parse_timer_time(text: &str) -> Option<i64> {
+/// Whether Windows is set to write the month before the day (11/25/2026).
+fn month_first() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_IDATE};
+    let mut buf = [0u16; 8];
+    // SAFETY: a null name means the user's own locale; the buffer's length is
+    // passed with it.
+    let n = unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_IDATE, Some(&mut buf)) };
+    n > 0 && buf[0] == b'0' as u16
+}
+
+/// "03:12:45 on 25/11/2026" or "3:12:45 AM on 11/25/2026" (local time) ->
+/// Unix time. When neither the day nor the month is above 12, `month_first`
+/// tells which comes first.
+fn parse_timer_time(text: &str, month_first: bool) -> Option<i64> {
     let (time, date) = text.split_once(" on ")?;
+    let time = time.trim().to_uppercase();
+    let (time, half) = if let Some(t) = time.strip_suffix("AM") {
+        (t, Some(0))
+    } else if let Some(t) = time.strip_suffix("PM") {
+        (t, Some(12))
+    } else {
+        (time.as_str(), None)
+    };
     let mut tp = time.trim().split(':').map(|p| p.trim().parse::<i64>().ok());
-    let h = tp.next()??;
+    let mut h = tp.next()??;
+    if let Some(half) = half {
+        h = h % 12 + half;
+    }
     let m = tp.next()??;
     let s = tp.next().flatten().unwrap_or(0);
     let parts: Vec<i64> = date
@@ -344,7 +367,7 @@ fn parse_timer_time(text: &str) -> Option<i64> {
     }
     let (y, mo, d) = if parts[0] > 31 {
         (parts[0], parts[1], parts[2])
-    } else if parts[1] > 12 {
+    } else if parts[1] > 12 || (month_first && parts[0] <= 12) {
         (parts[2], parts[0], parts[1])
     } else {
         (parts[2], parts[1], parts[0])
@@ -357,7 +380,12 @@ fn parse_timer_time(text: &str) -> Option<i64> {
     Some(local - crate::util::local_offset(local))
 }
 
+/// Parses `/waketimers`; dates are read the way Windows is set to write them.
 pub fn parse_waketimers(text: &str) -> Vec<WakeTimer> {
+    parse_waketimers_with(text, month_first())
+}
+
+fn parse_waketimers_with(text: &str, month_first: bool) -> Vec<WakeTimer> {
     let mut out: Vec<WakeTimer> = Vec::new();
     for line in text.lines() {
         let l = line.trim();
@@ -368,7 +396,7 @@ pub fn parse_waketimers(text: &str) -> Vec<WakeTimer> {
             };
             out.push(WakeTimer {
                 owner: clean_owner(owner).1,
-                expires: parse_timer_time(&expires),
+                expires: parse_timer_time(&expires, month_first),
                 expires_text: expires,
                 ..WakeTimer::default()
             });
@@ -577,16 +605,41 @@ fn query(args: &[&str], elevate: bool) -> Result<String, DiagError> {
             if !elevate {
                 return Err(DiagError::NeedsAdmin);
             }
+        } else if out.code != 0 {
+            // On Windows in other languages the message can't be recognised;
+            // an error must not look like "nothing found".
+            if !elevate && !crate::elevate::is_elevated() && ADMIN_ONLY.contains(&args[0]) {
+                return Err(DiagError::NeedsAdmin);
+            }
+            return Err(DiagError::Failed(failure(&out)));
         } else {
             return Ok(out.text);
         }
     }
     let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    let text = crate::elevate::powercfg(&args, 120)?;
-    if powercfg::needs_admin(&text) {
-        return Err(DiagError::NeedsAdmin);
+    let out = crate::elevate::powercfg(&args, 120)?;
+    check_elevated(out)
+}
+
+/// Commands Windows runs only for administrators.
+const ADMIN_ONLY: [&str; 2] = ["/requests", "/waketimers"];
+
+fn failure(out: &powercfg::Output) -> String {
+    match out.text.trim() {
+        "" => format!("the command failed (exit code {})", out.code),
+        t => t.trim_end_matches('.').to_string(),
     }
-    Ok(text)
+}
+
+/// The output of a command that ran as administrator, or why it failed.
+fn check_elevated(out: powercfg::Output) -> Result<String, DiagError> {
+    if powercfg::needs_admin(&out.text) {
+        Err(DiagError::NeedsAdmin)
+    } else if out.code != 0 {
+        Err(DiagError::Failed(failure(&out)))
+    } else {
+        Ok(out.text)
+    }
 }
 
 /// Runs `/requests`; with `elevate` it asks for administrator rights for this
@@ -671,7 +724,7 @@ pub struct DiagSnapshot {
 pub fn demo(now: i64) -> DiagSnapshot {
     let requests = parse_requests(DEMO_REQUESTS);
     let last_wake = parse_lastwake(DEMO_LASTWAKE);
-    let wake_timers = parse_waketimers(&format!(
+    let wake_timers = parse_waketimers_with(&format!(
         "Timer set by [SERVICE] \\Device\\HarddiskVolume3\\Windows\\System32\\svchost.exe (SystemEventsBroker) expires at {} on {}.\n  Reason: Windows will execute 'NT TASK\\Microsoft\\Windows\\UpdateOrchestrator\\Scheduled Scan' scheduled task that requested waking the computer.\n",
         {
             let t = crate::util::next_local_time(now, 3, 12);
@@ -683,7 +736,7 @@ pub fn demo(now: i64) -> DiagSnapshot {
             let (y, mo, d, ..) = crate::util::local_parts(t);
             format!("{d:02}/{mo:02}/{y}")
         }
-    ));
+    ), false);
     let devices = merge_devices(
         &[
             "Northwind Wi-Fi 6E Adapter".into(),
@@ -804,7 +857,7 @@ mod tests {
     fn waketimers() {
         assert!(parse_waketimers("There are no active wake timers in the system.\n").is_empty());
         crate::util::set_fixed_offset(Some(0));
-        let t = parse_waketimers(include_str!("../tests/fixtures/waketimers-one.txt"));
+        let t = parse_waketimers_with(include_str!("../tests/fixtures/waketimers-one.txt"), false);
         assert_eq!(t.len(), 2);
         assert_eq!(t[0].owner, "svchost.exe (SystemEventsBroker)");
         assert_eq!(t[0].expires_text, "03:12:45 on 25/11/2026");
@@ -821,7 +874,7 @@ mod tests {
         );
         assert!(t[1].plain.contains("backup.exe"));
         crate::util::set_fixed_offset(None);
-        assert_eq!(parse_timer_time("garbage"), None);
+        assert_eq!(parse_timer_time("garbage", false), None);
     }
 
     #[test]
@@ -888,5 +941,36 @@ mod tests {
         // Read-only, no admin needed.
         let w = query_lastwake().unwrap();
         assert!(!w.plain.is_empty());
+    }
+
+    #[test]
+    fn timer_times_in_both_date_orders() {
+        crate::util::set_fixed_offset(Some(0));
+        let at =
+            |t: &str, month_first| parse_timer_time(t, month_first).map(crate::util::fmt_datetime);
+        let is = |s: &str| Some(s.to_string());
+        assert_eq!(at("3:12:45 PM on 11/25/2026", true), is("2026-11-25 15:12"));
+        assert_eq!(at("12:05:00 AM on 5/6/2026", true), is("2026-05-06 00:05"));
+        assert_eq!(at("03:12:45 on 5/6/2026", false), is("2026-06-05 03:12"));
+        assert_eq!(at("03:12:45 on 25/11/2026", true), is("2026-11-25 03:12"));
+        assert_eq!(at("03:12:45 on 2026-11-25", true), is("2026-11-25 03:12"));
+        crate::util::set_fixed_offset(None);
+    }
+
+    #[test]
+    fn a_refused_change_is_an_error() {
+        let out = |code, text: &str| powercfg::Output {
+            code,
+            text: text.into(),
+        };
+        assert_eq!(check_elevated(out(0, "")), Ok(String::new()));
+        assert_eq!(
+            check_elevated(out(4, "The device cannot be changed.\n")),
+            Err(DiagError::Failed("The device cannot be changed".into()))
+        );
+        assert!(matches!(
+            check_elevated(out(1, "")),
+            Err(DiagError::Failed(_))
+        ));
     }
 }

@@ -268,9 +268,9 @@ pub fn run(duration_secs: u32, progress: &dyn Fn(f32)) -> Result<EnergyReport, S
         .join()
         .map_err(|_| "the energy report stopped unexpectedly".to_string())
         .and_then(|r| r.map_err(|e| e.to_string()));
-    let result = outcome.and_then(|text| {
+    let result = outcome.and_then(|out| {
         let bytes = std::fs::read(&file).map_err(|_| {
-            let t = text.trim();
+            let t = out.text.trim();
             if t.is_empty() {
                 "Windows did not create an energy report.".to_string()
             } else {

@@ -73,6 +73,12 @@ impl App {
                                 .color(p.warn)
                                 .size(12.0),
                         );
+                    } else if self.live.hotkey_taken {
+                        ui.label(
+                            RichText::new("Another program uses it")
+                                .color(p.warn)
+                                .size(12.0),
+                        );
                     }
                 },
             );

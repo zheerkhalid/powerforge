@@ -21,7 +21,7 @@ PowerForge shows how much charge your battery still holds, switches power plans 
   <img alt="Sleep diagnostics" src="https://img.shields.io/badge/sleep%20%26%20wake-explained-0A5C6E?style=flat-square" />
   <img alt="Setup and portable" src="https://img.shields.io/badge/setup%20%2B%20portable-no%20runtimes-10C98F?style=flat-square" />
   <img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-10C98F?style=flat-square" />
-  <img alt="Tests" src="https://img.shields.io/badge/tests-76%20passing-10C98F?style=flat-square" />
+  <img alt="Tests" src="https://img.shields.io/badge/tests-87%20passing-10C98F?style=flat-square" />
   <img alt="Made by Zheer Khalid" src="https://img.shields.io/badge/made%20by-Zheer%20Khalid-F9C440?style=flat-square" />
 </p>
 
@@ -39,7 +39,7 @@ PowerForge shows how much charge your battery still holds, switches power plans 
 ---
 
 > [!NOTE]
-> **First release.** On the developer's laptop PowerForge has been run for real: live battery readings, the Windows battery report, the power plan list, the last wake source, wake-capable devices, sleep states and the sleep/wake history from the event log. Everything that **changes** something (switching, editing, duplicating or deleting plans, auto switching, turning a device's wake permission or hibernation on and off) and everything that needs **administrator rights** (what blocks sleep, wake timers, the energy check) has been tested against mock backends and captured sample output only, not on a real PC, so that the owner's settings were never touched. Please report anything that behaves differently on your machine.
+> **What has been tried for real.** On the developer's laptop PowerForge has been run for real: live battery readings, the Windows battery report, the power plan list, the last wake source, wake-capable devices, sleep states and the sleep/wake history from the event log. Everything that **changes** something (switching, editing, duplicating or deleting plans, auto switching, turning a device's wake permission or hibernation on and off) and everything that needs **administrator rights** (what blocks sleep, wake timers, the energy check) has been tested against mock backends and captured sample output only, not on a real PC, so that the owner's settings were never touched. Please report anything that behaves differently on your machine.
 
 ## ✨ Features
 
@@ -72,7 +72,7 @@ PowerForge shows how much charge your battery still holds, switches power plans 
 ### ⚙️ Power plans, in plain words
 - Switch, duplicate, rename, delete and restore defaults
 - Screen off, sleep and hibernate times, lid and power button, processor limits, wake timers and USB power saving, plugged in and on battery
-- **Auto switch**: by power source, by a running app or by the app in front, and back to your own plan afterwards
+- **Auto switch**: by power source, by a low battery, by a running app or by the app in front, and back to your own plan afterwards
 - Tray menu to change the plan in two clicks
 
 </td>
@@ -82,6 +82,7 @@ PowerForge shows how much charge your battery still holds, switches power plans 
 - One click, for a while, or until a set time
 - While an app runs, or while a download or file copy is busy (network or disk above a threshold)
 - Keep the screen on or let it turn off
+- Can stop by itself when the battery gets low
 - Tray menu and a global hotkey (Ctrl+Alt+K by default)
 - Nothing in your power plan is changed; it ends when you stop it or PowerForge exits
 

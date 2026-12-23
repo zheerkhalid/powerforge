@@ -150,6 +150,27 @@ pub fn single_instance(name: &str) -> Option<InstanceGuard> {
     }
 }
 
+/// Waits up to `ms` for window messages of this thread and handles them.
+pub fn pump_messages(ms: u32) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MsgWaitForMultipleObjectsEx, PeekMessageW, TranslateMessage, MSG,
+        MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
+    };
+    // SAFETY: handles only messages of the calling thread.
+    unsafe {
+        MsgWaitForMultipleObjectsEx(None, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        let mut msg = MSG::default();
+        // A bound, so that a flood of messages cannot hold the caller here.
+        for _ in 0..1000 {
+            if !PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                break;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 /// The value name of the start-with-Windows entry.
 pub const RUN_VALUE: &str = "PowerForge";

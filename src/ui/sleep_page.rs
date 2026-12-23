@@ -300,9 +300,14 @@ impl App {
                 }
             });
             match &snap.wake_devices {
-                None => {
-                    ui.spinner();
-                }
+                None => match &self.diag.devices {
+                    Some(Job::Failed(e)) => {
+                        ui.label(RichText::new(format!("Could not be read: {e}.")).color(p.warn));
+                    }
+                    _ => {
+                        ui.spinner();
+                    }
+                },
                 Some(devs) if devs.is_empty() => {
                     ui.label(RichText::new("No device can wake this PC.").color(p.muted));
                 }
@@ -421,9 +426,14 @@ impl App {
                 &Icon::HISTORY.with("Sleep and wake history (last 14 days)"),
             );
             match &snap.events {
-                None => {
-                    ui.spinner();
-                }
+                None => match &self.diag.events {
+                    Some(Job::Failed(e)) => {
+                        ui.label(RichText::new(format!("Could not be read: {e}.")).color(p.warn));
+                    }
+                    _ => {
+                        ui.spinner();
+                    }
+                },
                 Some(ev) if ev.is_empty() => {
                     ui.label(
                         RichText::new("No sleep or wake events in the System log for this period.")

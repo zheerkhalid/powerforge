@@ -10,6 +10,8 @@ use std::collections::HashSet;
 pub enum Trigger {
     OnBattery,
     PluggedIn,
+    /// On battery with this charge (percent) or less.
+    BatteryBelow(u8),
     /// The app (exe name, case-insensitive, e.g. "game.exe") is running.
     AppRunning(String),
     /// The app is the foreground window.
@@ -22,6 +24,7 @@ impl Trigger {
         match self {
             Trigger::OnBattery => "When running on battery".into(),
             Trigger::PluggedIn => "When plugged in".into(),
+            Trigger::BatteryBelow(n) => format!("When the battery is at {n} % or less"),
             Trigger::AppRunning(exe) => format!("While {exe} is running"),
             Trigger::AppForeground(exe) => format!("While {exe} is in front"),
         }
@@ -31,6 +34,7 @@ impl Trigger {
         match self {
             Trigger::OnBattery => "Running on battery".into(),
             Trigger::PluggedIn => "Plugged in".into(),
+            Trigger::BatteryBelow(n) => format!("The battery is at {n} % or less"),
             Trigger::AppRunning(exe) => format!("{exe} is running"),
             Trigger::AppForeground(exe) => format!("{exe} is in front"),
         }
@@ -40,7 +44,8 @@ impl Trigger {
         match self {
             Trigger::AppForeground(_) => 0,
             Trigger::AppRunning(_) => 1,
-            Trigger::OnBattery | Trigger::PluggedIn => 2,
+            Trigger::BatteryBelow(_) => 2,
+            Trigger::OnBattery | Trigger::PluggedIn => 3,
         }
     }
 
@@ -48,6 +53,9 @@ impl Trigger {
         match self {
             Trigger::OnBattery => ctx.on_ac == Some(false),
             Trigger::PluggedIn => ctx.on_ac == Some(true),
+            Trigger::BatteryBelow(n) => {
+                ctx.on_ac == Some(false) && ctx.percent.is_some_and(|p| p.round() <= *n as f32)
+            }
             Trigger::AppRunning(exe) => ctx.running.contains(&normalize(exe)),
             Trigger::AppForeground(exe) => {
                 ctx.foreground.as_deref() == Some(normalize(exe).as_str())
@@ -86,6 +94,8 @@ pub struct AutoSettings {
 #[derive(Clone, Debug, Default)]
 pub struct Context {
     pub on_ac: Option<bool>,
+    /// The battery's charge.
+    pub percent: Option<f32>,
     /// Lower-case exe name of the foreground window's process.
     pub foreground: Option<String>,
     /// Lower-case exe names of running processes.
@@ -93,7 +103,7 @@ pub struct Context {
 }
 
 fn matching<'a>(rules: &'a [Rule], ctx: &Context) -> Option<&'a Rule> {
-    (0..3u8).find_map(|group| {
+    (0..4u8).find_map(|group| {
         rules
             .iter()
             .filter(|r| r.enabled && r.trigger.group() == group)
@@ -102,7 +112,7 @@ fn matching<'a>(rules: &'a [Rule], ctx: &Context) -> Option<&'a Rule> {
 }
 
 /// The plan the rules want, if any. Priority: foreground-app rules, then
-/// running-app rules, then power-source rules; within a group, list order.
+/// running-app rules, then low-charge rules, then power-source rules; within a group, list order.
 pub fn decide(rules: &[Rule], ctx: &Context) -> Option<Guid> {
     matching(rules, ctx).map(|r| r.plan)
 }
@@ -196,7 +206,11 @@ impl Switcher {
                     self.applied = Some(target);
                     return None;
                 }
-                backend.set_active(target).ok()?;
+                if backend.set_active(target).is_err() {
+                    // Tried again at the next step.
+                    self.current = None;
+                    return None;
+                }
                 self.applied = Some(target);
                 Some(Switched {
                     to: target,
@@ -241,9 +255,10 @@ impl Switcher {
 }
 
 /// The foreground process exe (lower case) and the set of running exes.
-pub fn current_context(on_ac: Option<bool>) -> Context {
+pub fn current_context(on_ac: Option<bool>, percent: Option<f32>) -> Context {
     Context {
         on_ac,
+        percent,
         foreground: foreground_exe(),
         running: running_exes(),
     }
@@ -322,6 +337,7 @@ mod tests {
     fn ctx(on_ac: Option<bool>, fg: Option<&str>, running: &[&str]) -> Context {
         Context {
             on_ac,
+            percent: None,
             foreground: fg.map(|s| s.to_string()),
             running: running.iter().map(|s| s.to_string()).collect(),
         }
@@ -384,6 +400,42 @@ mod tests {
         assert!(Trigger::AppRunning("x.exe".into())
             .label()
             .contains("x.exe"));
+    }
+
+    #[test]
+    fn low_charge_rule() {
+        let rules = vec![
+            rule(Trigger::OnBattery, Guid::BALANCED),
+            rule(Trigger::BatteryBelow(30), Guid::POWER_SAVER),
+            rule(Trigger::AppRunning("a.exe".into()), Guid::HIGH_PERFORMANCE),
+        ];
+        let at = |on_ac, percent| Context {
+            percent: Some(percent),
+            ..ctx(Some(on_ac), None, &[])
+        };
+        assert_eq!(decide(&rules, &at(false, 30.6)), Some(Guid::BALANCED));
+        assert_eq!(decide(&rules, &at(false, 30.4)), Some(Guid::POWER_SAVER));
+        assert_eq!(decide(&rules, &at(true, 10.0)), None);
+        assert_eq!(
+            decide(&rules, &ctx(Some(false), None, &["a.exe"])),
+            Some(Guid::HIGH_PERFORMANCE)
+        );
+        // Settings written by it are read back.
+        let text = serde_json::to_string(&rules).unwrap();
+        assert_eq!(serde_json::from_str::<Vec<Rule>>(&text).unwrap(), rules);
+    }
+
+    #[test]
+    fn removing_the_last_rule_returns_to_the_users_plan() {
+        let mut m = MockPlans::new();
+        let mut s = settings(vec![rule(Trigger::OnBattery, Guid::POWER_SAVER)]);
+        let mut sw = Switcher::new();
+        let c = ctx(Some(false), None, &[]);
+        assert!(sw.step(&s, &c, &mut m).is_some());
+        s.rules.clear();
+        sw.step(&s, &c, &mut m);
+        sw.step(&s, &c, &mut m);
+        assert_eq!(m.active().unwrap(), Guid::BALANCED);
     }
 
     #[test]

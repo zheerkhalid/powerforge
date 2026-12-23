@@ -1,7 +1,7 @@
 ; PowerForge installer (Inno Setup 6). Per-user: no administrator rights needed.
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.1.0"
 #endif
 #ifndef BuildDir
   #define BuildDir "..\target\release"

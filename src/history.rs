@@ -45,19 +45,19 @@ fn local_day(t: i64) -> i64 {
 impl History {
     /// Loads `history.json` from the data folder; empty if missing or damaged.
     pub fn load(dir: &Path) -> History {
-        std::fs::read(dir.join("history.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        crate::store::load(dir, "history.json")
+    }
+
+    /// For the start of the app: also puts a damaged file aside and returns
+    /// a message about it.
+    pub fn load_checked(dir: &Path) -> (History, Option<String>) {
+        crate::store::load_checked(dir, "history.json", "The battery history")
     }
 
     /// Writes `history.json` atomically (temp file + rename).
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(dir)?;
-        let tmp = dir.join("history.json.tmp");
         let bytes = serde_json::to_vec(self).map_err(std::io::Error::other)?;
-        std::fs::write(&tmp, bytes)?;
-        std::fs::rename(&tmp, dir.join("history.json"))
+        crate::store::save(dir, "history.json", &bytes)
     }
 
     /// Records a reading. Returns true when something new was stored.
@@ -141,6 +141,31 @@ impl History {
         points.sort_by_key(|(_, p)| p.t);
         points.dedup_by_key(|(d, _)| *d);
         points.into_iter().map(|(_, p)| p).collect()
+    }
+
+    /// When the battery was last replaced, as far as the records tell: noted
+    /// in the Windows report, or a different design capacity from one day to
+    /// the next.
+    pub fn replaced_at(&self, report: Option<&BatteryReport>) -> Option<i64> {
+        let noted = report
+            .into_iter()
+            .flat_map(|r| &r.history)
+            .filter(|p| p.battery_changed)
+            .map(|p| p.start);
+        let seen = self.capacity.windows(2).filter_map(|w| {
+            let (a, b) = (w[0].design_mwh as f64, w[1].design_mwh as f64);
+            ((a - b).abs() > a.max(b) * 0.02).then_some(w[1].t)
+        });
+        noted.chain(seen).max()
+    }
+
+    /// The wear trend of the battery in use now: an old battery's records
+    /// would make a new one look as if it gained capacity.
+    pub fn wear_trend(&self, report: Option<&BatteryReport>) -> Option<crate::health::WearTrend> {
+        let from = self.replaced_at(report).unwrap_or(i64::MIN);
+        let mut points = self.health_points(report);
+        points.retain(|p| p.t >= from);
+        crate::health::wear_trend(&points)
     }
 
     /// Average discharge in milliwatts over on-battery samples of the last

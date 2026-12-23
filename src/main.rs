@@ -174,7 +174,20 @@ fn main() -> eframe::Result<()> {
             light: has("--light"),
             ..Default::default()
         };
-        return ui::run(options, window_icon());
+        let result = ui::run(options, window_icon());
+        // For testing what happens after the window closed, without touching
+        // the system: stay for this many seconds, as in the notification area.
+        let linger = std::env::var("POWERFORGE_LINGER")
+            .ok()
+            .and_then(|s| s.parse().ok());
+        if let Some(secs) = linger {
+            let (_tx, rx) = std::sync::mpsc::channel();
+            engine::wait_for_request(
+                &std::sync::Mutex::new(rx),
+                Some(std::time::Duration::from_secs(secs)),
+            );
+        }
+        return result;
     }
 
     // One engine per user session: a second start opens the first one's window.
@@ -182,8 +195,13 @@ fn main() -> eframe::Result<()> {
         engine::signal_running_instance(engine::SIGNAL_OPEN, 0);
         return Ok(());
     };
-    let settings = Settings::load(&data_dir);
-    let shared = Arc::new(Shared::new(data_dir.clone(), History::load(&data_dir)));
+    let (settings, note) = Settings::load_checked(&data_dir);
+    let (history, history_note) = History::load_checked(&data_dir);
+    let shared = Arc::new(Shared::new(data_dir.clone(), history));
+    if let Ok(mut n) = shared.notice.lock() {
+        let notes: Vec<String> = note.into_iter().chain(history_note).collect();
+        *n = (!notes.is_empty()).then(|| notes.join("\n"));
+    }
     let background = has("--background") || awake_request.is_some();
     let Some(engine) = Engine::start(shared.clone(), settings, awake_request) else {
         rfd::MessageDialog::new()
@@ -207,6 +225,13 @@ fn main() -> eframe::Result<()> {
                 ..Default::default()
             };
             let result = ui::run(options, window_icon());
+            if let Err(e) = &result {
+                rfd::MessageDialog::new()
+                    .set_title("PowerForge")
+                    .set_description(format!("The window could not be opened: {e}"))
+                    .set_level(rfd::MessageLevel::Error)
+                    .show();
+            }
             if result.is_err() || shared.quit.load(Ordering::SeqCst) || engine.drain_requests() {
                 break;
             }

@@ -56,6 +56,8 @@ pub struct LiveState {
     pub last_switch: Option<(i64, String)>,
     /// The last alert shown: (time, title).
     pub last_alert: Option<(i64, String)>,
+    /// Another program holds the keep-awake hotkey.
+    pub hotkey_taken: bool,
     /// Bumped when the history changed.
     pub history_rev: u64,
 }
@@ -88,6 +90,11 @@ pub struct Shared {
     pub quit: AtomicBool,
     /// A page the window should show (set by the tray), "" = just show.
     pub show: Mutex<Option<String>>,
+    /// "Keep the screen on too" was changed in the tray menu: the window must
+    /// take it over, or its next save would undo it.
+    pub display_choice: Mutex<Option<bool>>,
+    /// A message for the user, shown when the window is open.
+    pub notice: Mutex<Option<String>>,
     /// Repaints the window when the engine changed something.
     pub waker: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
@@ -100,6 +107,8 @@ impl Shared {
             history: Mutex::new(history),
             quit: AtomicBool::new(false),
             show: Mutex::new(None),
+            display_choice: Mutex::new(None),
+            notice: Mutex::new(None),
             waker: Mutex::new(None),
         }
     }
@@ -189,6 +198,9 @@ struct State {
     icon: isize,
     icon_key: String,
     history_dirty: bool,
+    hotkey_taken: bool,
+    /// Windows is shutting down: nothing is switched any more.
+    ending: bool,
     last_save: i64,
     plan_names: Vec<(Guid, String)>,
     taskbar_created: u32,
@@ -213,6 +225,9 @@ fn hwnd(raw: isize) -> HWND {
 
 impl State {
     fn tick(&mut self) {
+        if self.ending {
+            return;
+        }
         let now = util::now();
         let info = battery::read();
         let on_ac = info
@@ -221,7 +236,17 @@ impl State {
             .or_else(battery::ac_online);
 
         // Keep awake.
-        let running = self.awake.needs_processes().then(autoswitch::running_exes);
+        // An empty list means it could not be read, not that the app closed.
+        let running = self
+            .awake
+            .needs_processes()
+            .then(autoswitch::running_exes)
+            .filter(|r| !r.is_empty());
+        let was_awake = self.awake.is_active();
+        let percent = info.as_ref().map(|b| b.percent);
+        let battery = percent
+            .filter(|_| self.settings.awake_stop_low && on_ac == Some(false))
+            .map(|p| (p, self.settings.awake_stop_pct));
         let (net, disk) = if self.awake.needs_activity() {
             self.activity.sample()
         } else {
@@ -233,20 +258,23 @@ impl State {
                 running,
                 net_bps: net,
                 disk_bps: disk,
+                battery,
             },
             &mut self.exec,
         );
         if let Some(why) = &status.ended {
-            let was = self.shared.live().awake.active;
-            if was {
+            if was_awake {
                 self.notify("Keep awake ended", why, false);
             }
         }
 
         // Automatic plan switching.
         let mut switched = None;
-        if self.settings.auto.enabled && !self.settings.auto.rules.is_empty() {
-            let ctx = autoswitch::current_context(on_ac);
+        if self.settings.auto.rules.is_empty() {
+            // The last rule was removed: back to the user's own plan.
+            self.switcher.release(&mut self.plans);
+        } else if self.settings.auto.enabled {
+            let ctx = autoswitch::current_context(on_ac, percent);
             switched = self
                 .switcher
                 .step(&self.settings.auto, &ctx, &mut self.plans);
@@ -299,6 +327,7 @@ impl State {
             live.battery = info.clone();
             live.on_ac = on_ac;
             live.awake = status.clone();
+            live.hotkey_taken = self.hotkey_taken;
             live.active_plan = active;
             live.active_plan_name = plan_name.clone();
             if let Some(s) = switched {
@@ -319,6 +348,17 @@ impl State {
         }
         self.history_dirty = false;
         self.last_save = now;
+    }
+
+    /// Windows is shutting down or the user signs out; the process may be
+    /// ended at any moment. Without going back to the user's own plan, the
+    /// next start would take the switched one for their choice.
+    fn end_session(&mut self) {
+        self.ending = true;
+        if self.settings.auto.enabled {
+            self.switcher.release(&mut self.plans);
+        }
+        self.save_history(util::now());
     }
 
     fn refresh_plan_names(&mut self) {
@@ -421,13 +461,15 @@ impl State {
         // SAFETY: registering a hotkey on our own window.
         unsafe {
             let _ = UnregisterHotKey(hwnd(self.window), HOTKEY_ID);
+            self.hotkey_taken = false;
             if let Some(h) = tray::parse_hotkey(&self.settings.hotkey) {
-                let _ = RegisterHotKey(
+                self.hotkey_taken = RegisterHotKey(
                     hwnd(self.window),
                     HOTKEY_ID,
                     HOT_KEY_MODIFIERS(h.modifiers) | MOD_NOREPEAT,
                     h.vk,
-                );
+                )
+                .is_err();
             }
         }
     }
@@ -561,7 +603,8 @@ unsafe fn tray_menu(window: HWND) {
     if !plans.is_empty() {
         if let Ok(sub) = CreatePopupMenu() {
             for (i, (guid, name)) in plans.iter().enumerate().take(50) {
-                let label = crate::sys::wide(name);
+                // "&" would underline the next letter instead of showing.
+                let label = crate::sys::wide(&name.replace('&', "&&"));
                 let flags = if Some(*guid) == active {
                     MF_STRING | MF_CHECKED
                 } else {
@@ -616,6 +659,10 @@ unsafe fn tray_menu(window: HWND) {
         MENU_DISPLAY => {
             s.settings.awake_display = !s.settings.awake_display;
             let _ = s.settings.save(&s.shared.dir);
+            if let Ok(mut c) = s.shared.display_choice.lock() {
+                *c = Some(s.settings.awake_display);
+            }
+            s.shared.wake();
             if let Some(req) = s.awake.status(util::now()).request {
                 s.start_awake(AwakeRequest {
                     keep_display: s.settings.awake_display,
@@ -674,7 +721,7 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_ENDSESSION => {
             if wparam.0 != 0 {
-                with_state(|s| s.save_history(util::now()));
+                with_state(|s| s.end_session());
             }
             LRESULT(0)
         }
@@ -758,6 +805,31 @@ pub fn signal_running_instance(signal: usize, value: isize) -> bool {
     }
 }
 
+/// Waits for a request, for at most `limit` when given (`None` = nothing
+/// came in that time).
+///
+/// Called on the main thread, which still owns the windows left over from the
+/// closed one (winit keeps them for the next). Their messages must be handled
+/// meanwhile, or Windows reports PowerForge as not responding.
+pub fn wait_for_request(
+    requests: &Mutex<Receiver<UiRequest>>,
+    limit: Option<std::time::Duration>,
+) -> Option<UiRequest> {
+    use std::sync::mpsc::TryRecvError;
+    let start = std::time::Instant::now();
+    loop {
+        match requests.lock().map(|rx| rx.try_recv()) {
+            Ok(Ok(r)) => return Some(r),
+            Ok(Err(TryRecvError::Empty)) => {}
+            Ok(Err(TryRecvError::Disconnected)) | Err(_) => return Some(UiRequest::Quit),
+        }
+        if limit.is_some_and(|l| start.elapsed() >= l) {
+            return None;
+        }
+        crate::sys::pump_messages(100);
+    }
+}
+
 impl Engine {
     /// Starts the engine. `None` when the hidden window could not be created.
     pub fn start(
@@ -783,10 +855,7 @@ impl Engine {
 
     /// Blocks until the engine wants the window opened or the program ended.
     pub fn wait_request(&self) -> UiRequest {
-        match self.requests.lock() {
-            Ok(rx) => rx.recv().unwrap_or(UiRequest::Quit),
-            Err(_) => UiRequest::Quit,
-        }
+        wait_for_request(&self.requests, None).unwrap_or(UiRequest::Quit)
     }
 
     /// Forgets requests that piled up while the window was open. Returns
@@ -875,6 +944,8 @@ fn thread_main(
             icon: 0,
             icon_key: String::new(),
             history_dirty: false,
+            hotkey_taken: false,
+            ending: false,
             last_save: util::now(),
             plan_names: Vec::new(),
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
@@ -930,6 +1001,66 @@ mod tests {
         assert_eq!(rate.back().unwrap().watts, -9.5);
         assert!(rate.back().unwrap().t - rate.front().unwrap().t <= RATE_KEEP_SECS);
         assert_eq!(rate.len() as i64, RATE_KEEP_SECS / 60 + 1);
+    }
+
+    /// The window that was closed must keep answering while PowerForge waits
+    /// in the notification area ("Not responding" otherwise).
+    #[test]
+    fn windows_of_the_waiting_thread_keep_answering() {
+        use std::time::{Duration, Instant};
+        // SAFETY: a hidden window of this thread, destroyed below.
+        let window = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("PowerForge test"),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                HWND::default(),
+                HMENU::default(),
+                HINSTANCE::default(),
+                None,
+            )
+        }
+        .unwrap();
+        let raw = window.0 as isize;
+        let (tx, rx) = channel();
+        let probe = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let start = Instant::now();
+            // SAFETY: a no-op message to the window above, limited in time.
+            let answered = unsafe {
+                SendMessageTimeoutW(
+                    hwnd(raw),
+                    WM_NULL,
+                    WPARAM(0),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG,
+                    1500,
+                    None,
+                )
+            };
+            let took = start.elapsed();
+            tx.send(UiRequest::Open(Some("sleep".into()))).unwrap();
+            (answered.0 != 0, took)
+        });
+        let rx = Mutex::new(rx);
+        assert_eq!(
+            wait_for_request(&rx, Some(Duration::from_secs(10))),
+            Some(UiRequest::Open(Some("sleep".into())))
+        );
+        let (answered, took) = probe.join().unwrap();
+        assert!(answered, "no answer after {took:?}");
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        // The engine is gone.
+        assert_eq!(wait_for_request(&rx, None), Some(UiRequest::Quit));
+        // SAFETY: created above on this thread.
+        unsafe {
+            let _ = DestroyWindow(window);
+        }
     }
 
     #[test]

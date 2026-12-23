@@ -179,6 +179,8 @@ pub struct App {
     pub(super) plan_list: Vec<Plan>,
     pub(super) plan_sel: Option<Guid>,
     pub(super) plan_values: HashMap<SettingKey, Option<AcDc>>,
+    /// The active plan the engine reported last.
+    seen_plan: Option<Guid>,
     pub(super) report: Job<BatteryReport>,
     pub(super) diag: DiagJobs,
     pub(super) energy: EnergyState,
@@ -286,6 +288,11 @@ impl App {
                 },
                 crate::autoswitch::Rule {
                     enabled: true,
+                    trigger: crate::autoswitch::Trigger::BatteryBelow(30),
+                    plan: Guid::POWER_SAVER,
+                },
+                crate::autoswitch::Rule {
+                    enabled: true,
                     trigger: crate::autoswitch::Trigger::AppRunning("blender.exe".into()),
                     plan: Guid::HIGH_PERFORMANCE,
                 },
@@ -353,6 +360,7 @@ impl App {
             plan_list: Vec::new(),
             plan_sel: None,
             plan_values: HashMap::new(),
+            seen_plan: None,
             report: Job::Idle,
             diag: DiagJobs::default(),
             energy: EnergyState {
@@ -412,7 +420,7 @@ impl App {
                 if self.demo {
                     self.energy.job = Job::Idle;
                     self.energy.demo_started =
-                        Some(Instant::now() - std::time::Duration::from_secs(37));
+                        Instant::now().checked_sub(std::time::Duration::from_secs(37));
                 }
                 Page::Energy
             }
@@ -473,6 +481,11 @@ impl App {
             self.live.last_switch = Some((now - 47 * 60, "Power saver: Running on battery".into()));
         } else {
             self.live = self.shared.live();
+            if self.live.active_plan != self.seen_plan {
+                // Switched by a rule, in the tray menu or in Windows.
+                self.seen_plan = self.live.active_plan;
+                self.refresh_plans();
+            }
         }
     }
 
@@ -677,6 +690,15 @@ impl App {
         if self.shared.quit.load(Ordering::SeqCst) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
+        }
+        let choice = self.shared.display_choice.lock();
+        if let Some(on) = choice.ok().and_then(|mut c| c.take()) {
+            self.settings.awake_display = on;
+            self.saved_settings.awake_display = on;
+        }
+        let notice = self.shared.notice.lock().ok().and_then(|mut n| n.take());
+        if let Some(text) = notice {
+            self.toast(text, true);
         }
         let show = self.shared.show.lock().ok().and_then(|mut s| s.take());
         if let Some(page) = show {

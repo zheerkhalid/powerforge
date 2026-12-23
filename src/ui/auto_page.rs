@@ -10,16 +10,19 @@ use eframe::egui::{self, vec2, Align, Layout, RichText, Ui};
 
 #[derive(Default)]
 pub struct RuleForm {
-    /// 0 on battery, 1 plugged in, 2 app running, 3 app in front.
+    /// Index in `KINDS`.
     pub kind: usize,
+    /// For "Battery at or below"; 0 = not chosen yet.
+    pub percent: u8,
     pub exe: String,
     pub plan: Option<Guid>,
     pub running: Vec<String>,
 }
 
-const KINDS: [&str; 4] = [
+const KINDS: [&str; 5] = [
     "On battery",
     "Plugged in",
+    "Battery at or below",
     "While an app runs",
     "While an app is in front",
 ];
@@ -53,7 +56,7 @@ impl App {
             .collect();
         widgets::card(ui, |ui| {
             widgets::section(ui, "Rules");
-            ui.label(RichText::new("An app in front wins over an app running, which wins over the power source. Within a group, the first rule wins.").size(12.5).color(p.muted));
+            ui.label(RichText::new("An app in front wins over an app running, which wins over a low battery and then the power source. Within a group, the first rule wins.").size(12.5).color(p.muted));
             ui.add_space(6.0);
             if self.settings.auto.rules.is_empty() {
                 ui.label(RichText::new("No rules yet. Add one below.").color(p.faint));
@@ -72,7 +75,7 @@ impl App {
                         self.settings.auto.rules[i].enabled = !rule.enabled;
                     }
                     let icon = match rule.trigger {
-                        Trigger::OnBattery => Icon::BATTERY,
+                        Trigger::OnBattery | Trigger::BatteryBelow(_) => Icon::BATTERY,
                         Trigger::PluggedIn => Icon::PLUG,
                         _ => Icon::APPS,
                     };
@@ -147,7 +150,18 @@ impl App {
                             ui.selectable_value(&mut form.kind, i, *k);
                         }
                     });
-                if form.kind >= 2 {
+                if form.percent == 0 {
+                    form.percent = 30;
+                }
+                if form.kind == 2 {
+                    ui.add(
+                        egui::DragValue::new(&mut form.percent)
+                            .range(1..=99)
+                            .suffix(" %")
+                            .speed(0.3),
+                    );
+                }
+                if form.kind >= 3 {
                     ui.add(
                         egui::TextEdit::singleline(&mut form.exe)
                             .hint_text("app.exe")
@@ -200,12 +214,13 @@ impl App {
                         }
                     });
                 let exe = normalize(&form.exe);
-                let ok = form.plan.is_some() && (form.kind < 2 || exe.len() > 4);
+                let ok = form.plan.is_some() && (form.kind < 3 || exe.len() > 4);
                 if widgets::primary_button(ui, "Add", ok).clicked() {
                     let trigger = match form.kind {
                         0 => Trigger::OnBattery,
                         1 => Trigger::PluggedIn,
-                        2 => Trigger::AppRunning(exe),
+                        2 => Trigger::BatteryBelow(form.percent),
+                        3 => Trigger::AppRunning(exe),
                         _ => Trigger::AppForeground(exe),
                     };
                     if let Some(plan) = form.plan {

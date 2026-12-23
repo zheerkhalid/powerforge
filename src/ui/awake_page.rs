@@ -7,7 +7,7 @@ use super::widgets;
 use crate::awake::{parse_duration, parse_until, AwakeMode};
 use crate::engine::Cmd;
 use crate::util;
-use eframe::egui::{self, vec2, RichText, Ui};
+use eframe::egui::{self, RichText, Ui};
 
 impl App {
     pub(super) fn awake_ui(&mut self, ui: &mut Ui) {
@@ -77,6 +77,23 @@ impl App {
                     if widgets::toggle(ui, self.settings.awake_display, true).clicked() {
                         self.settings.awake_display = !self.settings.awake_display;
                     }
+                },
+            );
+            widgets::setting_row(
+                ui,
+                "Stop when the battery gets low",
+                "On battery, keep-awake ends at this charge, so the PC can sleep before it runs empty and you lose work.",
+                |ui| {
+                    if widgets::toggle(ui, self.settings.awake_stop_low, true).clicked() {
+                        self.settings.awake_stop_low = !self.settings.awake_stop_low;
+                    }
+                    ui.add_enabled(
+                        self.settings.awake_stop_low,
+                        egui::DragValue::new(&mut self.settings.awake_stop_pct)
+                            .range(5..=90)
+                            .suffix(" %")
+                            .speed(0.3),
+                    );
                 },
             );
         });
@@ -225,7 +242,9 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(Icon::KEYBOARD.glyph()).size(20.0).color(p.accent));
                 ui.add_space(4.0);
-                let hotkey = if crate::tray::parse_hotkey(&self.settings.hotkey).is_some() {
+                let hotkey = if self.live.hotkey_taken {
+                    format!("Another program uses {}, so the hotkey doesn't work. Choose another one in Settings, or use the icon near the clock.", self.settings.hotkey)
+                } else if crate::tray::parse_hotkey(&self.settings.hotkey).is_some() {
                     format!("Press {} anywhere to turn keep-awake on or off, or use the icon near the clock.", self.settings.hotkey)
                 } else {
                     "Use the icon near the clock to turn keep-awake on or off. A hotkey can be set in Settings.".to_string()
@@ -234,6 +253,5 @@ impl App {
             });
             ui.label(RichText::new("Keep-awake works like a media player: it asks Windows not to sleep (SetThreadExecutionState). Nothing in your power plan is changed, and the request ends when PowerForge exits.").size(12.0).color(p.faint));
         });
-        let _ = vec2(0.0, 0.0);
     }
 }

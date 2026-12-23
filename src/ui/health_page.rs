@@ -44,7 +44,7 @@ impl App {
         let history = self.history();
         let report = self.report.value().cloned();
         let points = history.health_points(report.as_ref());
-        let trend = health::wear_trend(&points);
+        let trend = history.wear_trend(report.as_ref());
         let h = health::health_percent(b.design_mwh, b.full_mwh);
 
         ui.columns(2, |cols| {

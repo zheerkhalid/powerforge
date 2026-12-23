@@ -215,6 +215,12 @@ pub fn interpret(raw: &RawBattery) -> BatteryInfo {
     }
 }
 
+/// Whether the percentage of an interpreted reading is a real one.
+fn charge_known(raw: &RawBattery, info: &BatteryInfo) -> bool {
+    (info.remaining_mwh.is_some() && info.full_mwh.is_some())
+        || raw.system_percent.is_some_and(|p| p <= 100)
+}
+
 /// Adds a second battery to the first: capacities and rates are summed and
 /// the charge is recomputed.
 pub fn combine(mut a: BatteryInfo, b: &BatteryInfo) -> BatteryInfo {
@@ -453,6 +459,11 @@ fn read_device(
         raw.rate = le_u32(s, 12).map(|v| v as i32).unwrap_or(UNKNOWN_RATE);
     }
     let mut info = interpret(&raw);
+    if !charge_known(&raw, &info) {
+        // Right after waking up, for example. Not "0 %", which would set off
+        // the low battery warning.
+        return None;
+    }
     info.name = query_text(&h, tag, LEVEL_DEVICE_NAME);
     info.manufacturer = query_text(&h, tag, LEVEL_MANUFACTURE_NAME);
     info.temperature_c = query_info(&h, tag, LEVEL_TEMPERATURE, 8)
@@ -703,5 +714,23 @@ mod tests {
             assert!(b.count >= 1);
         }
         let _ = ac_online();
+    }
+
+    #[test]
+    fn an_unknown_charge_is_not_an_empty_battery() {
+        let raw = RawBattery::default();
+        assert!(!charge_known(&raw, &interpret(&raw)));
+        let raw = RawBattery {
+            system_percent: Some(40),
+            ..raw
+        };
+        assert!(charge_known(&raw, &interpret(&raw)));
+        let raw = RawBattery {
+            remaining: 20_000,
+            full: 50_000,
+            system_percent: None,
+            ..raw
+        };
+        assert!(charge_known(&raw, &interpret(&raw)));
     }
 }

@@ -196,15 +196,21 @@ fn value_picker(
     let mut out = None;
     match kind {
         ValueKind::Percent => {
-            let mut v = current;
+            // The number while it is dragged; it takes effect when let go (or
+            // when typing is finished, not after each digit).
+            let pending = ui.make_persistent_id((&id, "dragged"));
+            let mut v = ui.data(|d| d.get_temp::<u32>(pending)).unwrap_or(current);
             let r = ui.add(
                 egui::DragValue::new(&mut v)
                     .range(0..=100)
                     .suffix(" %")
-                    .speed(0.4),
+                    .speed(0.4)
+                    .update_while_editing(false),
             );
-            if r.drag_stopped() || (r.lost_focus() && v != current) || (r.changed() && !r.dragged())
-            {
+            if r.dragged() {
+                ui.data_mut(|d| d.insert_temp(pending, v));
+            } else {
+                ui.data_mut(|d| d.remove::<u32>(pending));
                 out = (v != current).then_some(v);
             }
         }
@@ -238,4 +244,55 @@ fn value_picker(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
+
+    /// Runs one frame with a percent picker at the top left.
+    fn frame(ctx: &egui::Context, time: f64, events: Vec<Event>) -> Option<u32> {
+        let mut out = None;
+        let input = RawInput {
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                out = value_picker(ui, "cpu", ValueKind::Percent, 50);
+            });
+        });
+        out
+    }
+
+    #[test]
+    fn dragging_a_percentage_applies_it_once_let_go() {
+        let ctx = egui::Context::default();
+        let start = Pos2::new(20.0, 16.0);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut results = vec![
+            frame(&ctx, 0.0, vec![]),
+            frame(&ctx, 0.1, vec![Event::PointerMoved(start)]),
+            frame(&ctx, 0.2, vec![button(start, true)]),
+        ];
+        let mut at = start;
+        for i in 0..10 {
+            at.x += 10.0;
+            results.push(frame(
+                &ctx,
+                0.3 + i as f64 * 0.1,
+                vec![Event::PointerMoved(at)],
+            ));
+        }
+        assert!(results.iter().all(|r| r.is_none()), "{results:?}");
+        let done = frame(&ctx, 1.5, vec![button(at, false)]);
+        assert!(done.is_some_and(|v| v > 60), "{done:?}");
+    }
 }

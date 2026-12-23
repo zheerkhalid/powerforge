@@ -208,7 +208,9 @@ pub fn next_local_time(now: i64, hour: u32, minute: u32) -> i64 {
     if target <= local {
         target += 86_400;
     }
-    target - local_offset(now)
+    // The offset at that time, not now: they differ around a clock change.
+    let guess = target - local_offset(now);
+    target - local_offset(guess)
 }
 
 /// Milliwatts as "12.4 W".

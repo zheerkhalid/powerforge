@@ -7,6 +7,7 @@
 //! caller chose inside %TEMP% (the caller reads and deletes it).
 
 use crate::diag::DiagError;
+use crate::powercfg::Output;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -58,15 +59,13 @@ pub fn temp_job_dir(tag: &str) -> std::io::Result<PathBuf> {
 /// Runs `powercfg <args>` elevated and returns its output. Blocking (waits
 /// for the UAC prompt and the command); call from a worker thread. Only
 /// argument lists accepted by [`allowed`] are run.
-pub fn powercfg(args: &[String], timeout_secs: u64) -> Result<String, DiagError> {
+pub fn powercfg(args: &[String], timeout_secs: u64) -> Result<Output, DiagError> {
     if !allowed(args) {
         return Err(DiagError::Failed("this command is not allowed".into()));
     }
     if is_elevated() {
         let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-        return crate::powercfg::run(&refs, timeout_secs)
-            .map(|o| o.text)
-            .map_err(DiagError::Failed);
+        return crate::powercfg::run(&refs, timeout_secs).map_err(DiagError::Failed);
     }
     let dir = temp_job_dir("elev").map_err(|e| DiagError::Failed(e.to_string()))?;
     let result = run_job(&dir, args, timeout_secs);
@@ -74,7 +73,7 @@ pub fn powercfg(args: &[String], timeout_secs: u64) -> Result<String, DiagError>
     result
 }
 
-fn run_job(dir: &Path, args: &[String], timeout_secs: u64) -> Result<String, DiagError> {
+fn run_job(dir: &Path, args: &[String], timeout_secs: u64) -> Result<Output, DiagError> {
     let job = dir.join("job.json");
     let text = serde_json::to_vec(&Job {
         args: args.to_vec(),
@@ -91,7 +90,10 @@ fn run_job(dir: &Path, args: &[String], timeout_secs: u64) -> Result<String, Dia
             "the command failed (exit code {code})"
         )));
     }
-    Ok(out)
+    Ok(Output {
+        code: code as i32,
+        text: out,
+    })
 }
 
 /// Starts `exe params` through the UAC prompt and waits for it. Returns the

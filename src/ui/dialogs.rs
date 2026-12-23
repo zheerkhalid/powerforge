@@ -33,8 +33,10 @@ impl App {
                 let valid = match &mut dialog {
                     Dialog::Rename(_, name) | Dialog::Duplicate(_, name) => {
                         let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
-                        r.request_focus();
+                        // Before asking for the focus again, which would hide
+                        // that Enter ended the editing.
                         enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        r.request_focus();
                         !name.trim().is_empty()
                     }
                     Dialog::Delete(..) => {

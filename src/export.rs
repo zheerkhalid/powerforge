@@ -167,7 +167,7 @@ pub fn html(input: &ExportInput) -> String {
     if !points.is_empty() {
         o.push_str("<section class=\"card\"><h2>Battery health over time</h2>");
         o.push_str(&health_chart(&points));
-        if let Some(t) = health::wear_trend(&points) {
+        if let Some(t) = input.history.wear_trend(input.report) {
             let _ = write!(o, "<p>{}</p>", esc(&health::explain_trend(&t)));
         }
         o.push_str("<table><tr><th>Date</th><th>Health</th><th>Charge cycles</th></tr>");
